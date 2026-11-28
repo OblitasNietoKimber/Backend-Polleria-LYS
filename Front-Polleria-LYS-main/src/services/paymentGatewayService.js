@@ -1,6 +1,6 @@
+import { requireInsforge } from '../lib/insforge'
 import { detectCardBrand, luhnCheck, validateCardForm, BRAND_LABELS } from '../utils/cardValidation'
 
-const STRIPE_SECRET_KEY = import.meta.env.VITE_STRIPE_SECRET_KEY || ''
 const STRIPE_PUBLISHABLE_KEY = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || ''
 
 export function getStripeConfig() {
@@ -8,24 +8,6 @@ export function getStripeConfig() {
     publishableKey: STRIPE_PUBLISHABLE_KEY,
     isTestMode: STRIPE_PUBLISHABLE_KEY.startsWith('pk_test_'),
   }
-}
-
-/**
- * Traduce los mensajes y códigos de rechazo de Stripe a mensajes claros en español.
- */
-function translateStripeError(error) {
-  if (!error) return 'Ocurrió un error al procesar el pago con Stripe.'
-  const code = error.decline_code || error.code || ''
-  const message = error.message || ''
-
-  if (code === 'insufficient_funds') return 'Fondos insuficientes en la tarjeta.'
-  if (code === 'expired_card') return 'La tarjeta ha vencido.'
-  if (code === 'incorrect_cvc') return 'El código de seguridad (CVC) es incorrecto.'
-  if (code === 'card_declined' || code === 'generic_decline') return 'La tarjeta fue rechazada por el emisor.'
-  if (code === 'processing_error') return 'Error temporal al procesar la tarjeta. Intenta nuevamente.'
-  if (message.includes('declined')) return 'La tarjeta fue rechazada por el emisor.'
-
-  return message || 'No se pudo procesar el pago con Stripe. Revisa los datos de la tarjeta.'
 }
 
 /**
@@ -56,40 +38,27 @@ export async function chargeCard({ number, name, expiry, cvv, amount }) {
   else if (digits.startsWith('5555') || digits.startsWith('51') || digits.startsWith('52')) testToken = 'tok_mastercard'
   else if (digits.startsWith('37') || digits.startsWith('34')) testToken = 'tok_amex'
 
-  // 3. Llamado directo a la API de Stripe (Payment Intents)
+  // 3. El cobro se realiza en la Edge Function `stripe-charge`, que guarda la
+  //    clave secreta de Stripe en el servidor. Al navegador solo llega el token
+  //    de prueba y el monto; nunca la clave secreta ni el número de tarjeta.
   try {
-    const params = new URLSearchParams()
-    params.append('amount', String(Math.round(amount * 100))) // Céntimos en PEN
-    params.append('currency', 'pen')
-    params.append('confirm', 'true')
-    params.append('payment_method_data[type]', 'card')
-    params.append('payment_method_data[card][token]', testToken)
-    params.append('payment_method_data[billing_details][name]', name || 'Cliente Pollería LYS')
-    params.append('description', `Pollería LYS - Cobro con tarjeta (S/ ${Number(amount).toFixed(2)})`)
-    params.append('automatic_payment_methods[enabled]', 'true')
-    params.append('automatic_payment_methods[allow_redirects]', 'never')
-
-    const response = await fetch('https://api.stripe.com/v1/payment_intents', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${STRIPE_SECRET_KEY}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: params,
+    const { data, error } = await requireInsforge().functions.invoke('stripe-charge', {
+      body: { amount: Number(amount), testToken, idempotencyKey: crypto.randomUUID() },
     })
 
-    const data = await response.json()
-
-    if (data.error) {
-      throw new Error(translateStripeError(data.error))
+    if (error) {
+      throw new Error(error.message || 'No se pudo procesar el pago con Stripe.')
+    }
+    if (!data?.ok) {
+      throw new Error(data?.error || 'No se pudo procesar el pago con Stripe.')
     }
 
-    const authCode = data.id ? data.id.replace('pi_', 'STRIPE-').toUpperCase() : `AUTH-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+    const authCode = data.paymentIntentId ? data.paymentIntentId.replace('pi_', 'STRIPE-').toUpperCase() : `AUTH-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
 
     return {
       success: true,
       provider: 'stripe',
-      paymentIntentId: data.id,
+      paymentIntentId: data.paymentIntentId,
       authCode,
       brand,
       brandLabel: BRAND_LABELS[brand] || 'Tarjeta',
@@ -101,6 +70,6 @@ export async function chargeCard({ number, name, expiry, cvv, amount }) {
     }
   } catch (error) {
     if (error.fieldErrors) throw error
-    throw new Error(error.message || 'No se pudo procesar el pago con Stripe.')
+    throw new Error(error.message || 'No se pudo procesar el pago con Stripe.', { cause: error })
   }
 }

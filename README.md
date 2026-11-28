@@ -32,6 +32,19 @@ En el modo de prueba de Stripe, elige **Tarjeta** en el checkout e ingresa estos
 
 [Documentación oficial de tarjetas de prueba de Stripe](https://docs.stripe.com/testing#cards)
 
+### Cobro con tarjeta en el servidor
+
+La clave secreta de Stripe (`sk_...`) no se configura en el frontend: toda variable `VITE_*` queda visible en el navegador. El cobro lo realiza la Edge Function `insforge/functions/stripe-charge.ts`, que lee la clave del secreto `STRIPE_SECRET_KEY` de InsForge y solo acepta usuarios autenticados.
+
+Para instalarla en el proyecto de InsForge:
+
+```bash
+npx -y @insforge/cli secrets add STRIPE_SECRET_KEY sk_test_...
+npx -y @insforge/cli functions deploy stripe-charge --file insforge/functions/stripe-charge.ts --name "Cobro con tarjeta" --description "Crea el PaymentIntent de Stripe en PEN"
+```
+
+Después, elimina `VITE_STRIPE_SECRET_KEY` de `.env.local` y de las variables de entorno de Vercel, y vuelve a desplegar el frontend.
+
 ---
 ##  Instrucciones para Ejecutar el Proyecto
 
