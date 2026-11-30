@@ -1,7 +1,6 @@
 export const INSFORGE_PROJECT = {
-  id: 'f3fe5475-d922-49e4-8d30-c0c61c118cfe',
   name: 'FIX-DB-LYS-NOV',
-  baseUrl: 'https://8bwzqx2s.us-east.insforge.app',
+  baseUrl: 'https://xjp6maj2.us-east.insforge.app',
 }
 
 export function getConfigurationError(baseUrl, anonKey, { localPreview = false, localPort = '5191' } = {}) {

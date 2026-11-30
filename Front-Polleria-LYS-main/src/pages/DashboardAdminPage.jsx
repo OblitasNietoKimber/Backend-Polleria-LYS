@@ -30,9 +30,9 @@ export default function DashboardAdminPage() {
   const loadDashboard = useCallback(() => dashboardService.getDashboard(filtros), [filtros]);
   const loadHistorial = useCallback(() => dashboardService.getHistorialVentas(filtros), [filtros]);
   const { data: datos, loading: cargando, error: errorMetricas, retry: recargarMetricas } =
-    useOrderResource(loadDashboard, { events: eventosMetricas });
+    useOrderResource(loadDashboard, { events: eventosMetricas, minIntervalMs: 10000 });
   const { data: primeraPagina, error: errorHistorial, retry: recargarHistorial } =
-    useOrderResource(loadHistorial, { events: eventosVentas });
+    useOrderResource(loadHistorial, { events: eventosVentas, minIntervalMs: 10000 });
   const historial = paginasExtra?.base === primeraPagina ? paginasExtra : primeraPagina;
   const error = errorPagina || errorMetricas || errorHistorial;
 

@@ -24,9 +24,11 @@ export default function CatalogoPage() {
   const selectedProductId = searchParams.get('producto')
   const loadDetail = useCallback(() => selectedProductId ? getProduct(selectedProductId) : Promise.resolve(null), [selectedProductId])
   const updateDetail = useCallback((product, changes) => changes.every(change =>
-    (change.recurso === 'stock' && change.inventarioId && change.inventarioId !== product?.inventoryId) ||
+    (change.recurso === 'stock' && change.inventarioId && String(change.inventarioId) !== String(product?.inventoryId)) ||
     (change.recurso === 'productos' && change.productoId && change.productoId !== Number(selectedProductId))
-  ) ? product : loadDetail(), [loadDetail, selectedProductId])
+  ) ? product : product && changes.every(change => change.recurso === 'stock')
+    ? updateCatalogProducts([product], changes).then(products => products[0] || null)
+    : loadDetail(), [loadDetail, selectedProductId])
   const detailResource = useCatalogResource(loadDetail, `producto:${selectedProductId || ''}`, 0, { update: updateDetail })
 
   const filteredProducts = products

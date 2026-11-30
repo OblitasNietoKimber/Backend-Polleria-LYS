@@ -90,10 +90,11 @@ function normalizarPedido(row) {
   };
 }
 // `max` limita las filas descargadas (p. ej. solo los últimos cobros) para no bajar todo el historial.
-async function consultar(estado = null, { max = Infinity } = {}) {
+async function consultar(estado = null, { max = Infinity, from = 0 } = {}) {
+  if (!Number.isSafeInteger(from) || from < 0) throw new Error('Página de caja inválida.');
   const db = database(), pedidos = [], size = Math.min(100, max);
   for (let offset = 0; ; offset += size) {
-    let query = db.from('pedidos').select(columnasCaja()).order('creado_en', { ascending: false }).order('id').range(offset, offset + size - 1);
+    let query = db.from('pedidos').select(columnasCaja()).order('creado_en', { ascending: false }).order('id').range(from + offset, from + offset + size - 1);
     if (FLOW_PREVIEW) query = query.is('cuenta_principal_id', null);
     if (estado) query = query.eq('estado_pago', estado);
     if (estado === 'pendiente') query = query.neq('estado', 'cancelado').gt('total', 0);
@@ -132,7 +133,7 @@ export async function getResumenDia(dia) {
   return unwrap(await database().rpc('obtener_resumen_caja', { p_dia: dia }));
 }
 export const getPedidosPendientes = () => consultar('pendiente');
-export const getVentas = () => consultar('pagado');
+export const getVentas = ({ page = 0 } = {}) => consultar('pagado', { max: COBROS_RECIENTES, from: page * COBROS_RECIENTES });
 export async function getPedidoPorId(id) {
   let query = database().from('pedidos').select(FLOW_PREVIEW ? CAMPOS_ATENCION : CAMPOS).eq('id', id);
   if (FLOW_PREVIEW) query = query.is('cuenta_principal_id', null);

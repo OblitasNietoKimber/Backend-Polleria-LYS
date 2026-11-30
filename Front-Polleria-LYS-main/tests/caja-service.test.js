@@ -19,6 +19,13 @@ test('consulta pendientes persistidos y excluye cancelados y pedidos vacíos', a
   expect(query.neq).toHaveBeenCalledWith('estado', 'cancelado');
   expect(query.gt).toHaveBeenCalledWith('total', 0);
 });
+
+test('el historial auxiliar de ventas está paginado y nunca descarga todas las páginas automáticamente', async () => {
+  query.then = resolve => resolve({ data: Array(100).fill(row), error: null });
+  expect(await pagos.getVentas({ page: 2 })).toHaveLength(100);
+  expect(query.range).toHaveBeenCalledExactlyOnceWith(200,299);
+  await expect(pagos.getVentas({ page: -1 })).rejects.toThrow(/Página/);
+});
 test('recorre páginas completas de cuentas pendientes para no omitir pedidos', async () => {
   query.then = resolve => resolve({ data: query.range.mock.calls.length === 1 ? Array(100).fill(row) : [row], error: null });
   expect(await pagos.getPedidosPendientes()).toHaveLength(101);

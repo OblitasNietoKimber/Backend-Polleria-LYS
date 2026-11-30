@@ -1,5 +1,7 @@
 # Fix de actualizaciones por eventos
 
+Estado actual al 28 de noviembre de 2026: el backend activo del frontend local es `https://xjp6maj2.us-east.insforge.app`. Se restauraron los datos del respaldo del 22 de noviembre y se instalaron las optimizaciones y restricciones descritas al final de este documento. Las referencias al proyecto anterior en las secciones históricas se conservan como registro.
+
 La rama `fix-eventos-nuevo-insforge` parte de `fix` (`2b7168d`), que ya configura el proyecto **FIX-DB-LYS-NOV** en `https://8bwzqx2s.us-east.insforge.app`. Sobre esa base se aplican los cambios de `polleria-fix.bundle`, cuyo commit final es `8106e01`.
 
 Los cambios sustituyen consultas periódicas por eventos, limitan las lecturas de caja, cocina y mesas, actualizan catálogo y carrito cuando cambia el stock, y calculan el resumen diario de caja en PostgreSQL.
@@ -96,3 +98,33 @@ La migración `migrations/validacion/20261120131000_validaciones-carrito-perfile
 Los archivos `20261120010000_perfiles-validacion.sql` y `20261120011000_entrega-validacion.sql` quedan como borradores de referencia: **no ejecutarlos después de la migración consolidada**. Tampoco volver a ejecutar la consolidada. Se aplicó desde una carpeta aislada dentro de `.insforge/validation-deploy` que contenía únicamente esta migración, para no ejecutar migraciones antiguas ajenas al cambio que el repositorio conserva en otras rutas.
 
 Verificación: 435 pruebas locales, dos casos de navegador, lint y compilación correctos. Las pruebas SQL locales aplican exactamente el archivo consolidado y aceptan dirección y referencia de 150 caracteres, rechazando 151. En el backend remoto se comprobaron los límites instalados, las funciones de nombres y zona, el trigger y los permisos; las 12 comprobaciones devolvieron `true`. La consulta reproducible está en `scripts/verify-checkout-validations.sql`. Para enviarla desde PowerShell a la CLI, quitar el comentario inicial y convertir saltos de línea a espacios. El backend no permite cambiar la configuración de sesión por SQL, así que no se simuló una llamada remota autenticada como cliente. No se crearon pedidos ni usuarios reales durante la verificación.
+
+## Reducción de salida de datos y restauración del 28 de noviembre
+
+El frontend apunta a `https://xjp6maj2.us-east.insforge.app`. La clave pública se configura en `.env.local`; la clave administrativa y los archivos de restauración permanecen dentro de `.insforge`, fuera de Git. El frontend desplegado debe usar esta URL y la clave pública del mismo proyecto. Hacer push no modifica por sí solo las variables de Vercel.
+
+Cambios de consumo:
+
+- Las pestañas ocultas abandonan sus canales y desconectan el socket, incluidos sus reintentos. Al volver hacen una sincronización, también si Realtime sigue caído. No existe sondeo periódico como respaldo.
+- Los avisos se agrupan y se limita cada consumidor a una actualización automática por segundo. Mesas usa dos segundos y Dashboard diez segundos. La actualización manual y las confirmaciones conservan su ejecución inmediata.
+- Una cola lenta deduplica cambios y conserva como máximo 100 identificadores; una avalancha obliga a una única sincronización completa, respetando el límite de frecuencia.
+- Las consultas públicas simultáneas idénticas comparten su promesa, sin guardar respuestas después de completarse. Las consultas privadas de mesas se separan por usuario.
+- Los cambios de stock solicitan solo identificador y cantidades de los productos visibles. Se conservan nombre, descripción, precio e imagen ya descargados. Carrito y detalle reutilizan esta actualización pequeña. También se normalizan los identificadores numéricos/textuales para no ignorar avisos de inventario.
+- Mesas utiliza `flujo_mesas_parcial` para pedidos conocidos o avisos con `mesaId`. La respuesta incluye solo las mesas afectadas, sus cuentas abiertas y las últimas 20 actividades. Una apertura desconocida o reconexión conserva la lectura completa. Un backend sin la nueva RPC se detecta una sola vez y usa la consulta anterior; otros errores se muestran sin descargarse todo el salón como reintento.
+- El auxiliar de historial de ventas devuelve páginas de 100 registros. Los pedidos operativos pendientes siguen completos para no ocultar cuentas por cobrar.
+- El SDK realiza como máximo un reintento por lectura. Tras tres fallos de servidor/red se suspenden nuevas lecturas durante 30 segundos; un 429 también aplica espera. Las escrituras no son repetidas ni bloqueadas por este mecanismo.
+
+En desarrollo se puede inspeccionar `console.table(window.lysBackendUsage.snapshot())` y reiniciar los contadores con `window.lysBackendUsage.reset()`. El contador usa el flujo de respuesta original, sin descargar una copia. Guarda peticiones, errores, bloqueos y bytes decodificados por endpoint; no conserva cuerpos, parámetros de consulta, credenciales ni identificadores de usuario. Los bytes JSON decodificados **no equivalen al tráfico facturado**, no incluyen WebSocket y no se deben usar para prometer un consumo mensual. Para medir el uso facturado se necesita el panel de InsForge y un periodo de tráfico representativo.
+
+Se restauró `20261122_170910.sql.gz` mediante PostgreSQL en una transacción, después de un ensayo revertido. Se conservaron las tablas de la aplicación, los usuarios y proveedores de acceso y las políticas/canales LYS. Se mantuvieron las claves y configuración interna del proyecto nuevo; no se importaron secretos, trabajos programados, configuraciones de proveedores ni registros internos del proyecto anterior. Los conteos de las 25 tablas importadas coincidieron con el manifiesto, incluidos 22 usuarios y perfiles, 95 pedidos, 77 pagos, 118 productos y 16 mesas. No se crearon pedidos ni usuarios de prueba en el backend remoto.
+
+Migraciones aplicadas por la CLI al nuevo proyecto:
+
+1. `migrations/realtime/20261128190000_reducir-salida-datos.sql`: RPC parcial y metadatos de mesa en avisos del personal; mantiene privados los datos enviados a clientes.
+2. `migrations/restauracion/20261128191000_restaurar-permisos-explicitos.sql`: elimina privilegios de destino adicionales y reaplica los permisos explícitos del respaldo sobre objetos de la aplicación, sin alterar extensiones.
+3. `migrations/restauracion/20261128192000_limitar-api-restaurada.sql`: restringe los GRANT amplios que ya traía la copia histórica. Los visitantes no leen tablas privadas; pedidos, pagos y salón se escriben mediante RPC. Conserva las ediciones personales y la administración de productos/categorías con sus RLS.
+4. `migrations/restauracion/20261128193000_activar-rls-realtime.sql`: activa la evaluación de las políticas restauradas en canales y mensajes. Sin RLS habilitada, las políticas por sí solas no protegen las suscripciones.
+
+Las tres migraciones de `restauracion` corresponden a esta recuperación del esquema histórico y requieren sus objetos y la RPC parcial. No ejecutarlas en una instalación vacía ni junto a todos los borradores de validación. Se aplicaron de forma explícita desde `.insforge/egress-deploy`, sin ejecutar migraciones antiguas ajenas a la recuperación.
+
+Verificación: 470 pruebas unitarias/SQL, 47 casos de navegador con APIs interceptadas, un recorrido de comandas adicionales con PostgreSQL local, lint de los archivos modificados y compilación. En el nuevo backend se verificaron catálogo público, rechazo anónimo de Caja/Dashboard/Cocina y canales privados, inicio/cierre de sesión de una cuenta de personal restaurada y lectura de una mesa. Con los datos restaurados, el JSON completo del salón ocupó 14.547 bytes y el de una mesa 7.873 bytes: un 46 % menos en esa lectura concreta, sin extrapolarlo al consumo total.

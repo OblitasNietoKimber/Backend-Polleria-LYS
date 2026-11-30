@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { watchOrders } from '../services/orderUpdates';
+import { mergeResourceUpdates } from '../utils/resourceUpdates';
 
-export default function useOrderResource(load, { events, orderId, update, filter } = {}) {
+export default function useOrderResource(load, { events, orderId, update, filter, minIntervalMs = 1000 } = {}) {
   const [result, setResult] = useState({ source: null, data: null, loading: true, error: '' });
   const reload = useRef(() => Promise.resolve());
   const retry = useCallback(updates => reload.current(updates), []);
@@ -9,11 +10,11 @@ export default function useOrderResource(load, { events, orderId, update, filter
     let active = true, pending, running = null, currentData, loaded = false;
 
     function refresh(updates = null) {
-      if (!active) return Promise.resolve();
+      if (!active || document.visibilityState === 'hidden') return Promise.resolve();
       if (updates && filter) updates = updates.filter(filter);
       if (updates && !updates.length) return Promise.resolve();
       if (updates && orderId && !updates.some(item => !item.pedidoId || item.pedidoId === orderId)) return Promise.resolve();
-      pending = updates === null || pending === null ? null : [...(pending || []), ...updates];
+      pending = mergeResourceUpdates(pending, updates);
       if (running) return running;
       running = (async () => {
         do {
@@ -28,14 +29,14 @@ export default function useOrderResource(load, { events, orderId, update, filter
             if (active) setResult({ source: load, data: currentData ?? null, loading: false,
               error: error.message || 'No se pudo actualizar el pedido.' });
           }
-        } while (active && pending !== undefined);
+        } while (active && pending !== undefined && document.visibilityState !== 'hidden');
       })().finally(() => { running = null; });
       return running;
     }
 
     reload.current = updates => refresh(Array.isArray(updates) ? updates : null);
-    const stop = watchOrders(refresh, { events });
+    const stop = watchOrders(refresh, { events, minIntervalMs });
     return () => { active = false; stop(); };
-  }, [load, events, orderId, update, filter]);
+  }, [load, events, orderId, update, filter, minIntervalMs]);
   return result.source === load ? { ...result, retry } : { data: null, loading: true, error: '', retry };
 }

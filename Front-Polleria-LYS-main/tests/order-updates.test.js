@@ -65,7 +65,7 @@ test('filtra canal, origen y tipo de evento y agrupa cambios del mismo pedido', 
   receive(ORDER_EVENT, message('pedido-1'));
   receive(ORDER_EVENT, message('pedido-1'));
   receive(MESA_EVENT, message());
-  await vi.advanceTimersByTimeAsync(100);
+  await vi.advanceTimersByTimeAsync(1000);
   expect(fn).toHaveBeenCalledExactlyOnceWith([{ event: ORDER_EVENT, pedidoId: 'pedido-1', recurso: undefined, tipo: undefined, inventarioId: undefined, productoId: undefined }]);
   expect(mesa).toHaveBeenCalledTimes(1);
 });
@@ -76,11 +76,13 @@ test('acumula avisos en segundo plano y resincroniza una vez al reconectar', asy
   await flush();
   fn.mockClear();
   document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
   receive(ORDER_EVENT, message('pedido-1'));
   await vi.advanceTimersByTimeAsync(60000);
   expect(fn).not.toHaveBeenCalled();
   document.visibilityState = 'visible';
   document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
   expect(fn).toHaveBeenCalledTimes(1);
   receive('disconnect');
   expect(liveUpdatesUnavailable()).toBe(true);
@@ -111,7 +113,7 @@ test('permite catálogo anónimo sin compartir su canal con pedidos', async () =
   await flush();
   expect(realtime.subscribe).toHaveBeenCalledExactlyOnceWith('lys:catalogo');
   receive(CATALOG_EVENT, { recurso: 'stock', meta: { channel: 'lys:catalogo', senderType: 'system' } });
-  await vi.advanceTimersByTimeAsync(100);
+  await vi.advanceTimersByTimeAsync(1000);
   expect(fn).toHaveBeenLastCalledWith([{ event: CATALOG_EVENT, recurso: 'stock', pedidoId: undefined, tipo: undefined, inventarioId: undefined, productoId: undefined }]);
 });
 
@@ -125,4 +127,78 @@ test('descarta la conexión si el consumidor ya se desmontó', async () => {
   await flush();
   expect(realtime.subscribe).not.toHaveBeenCalled();
   expect(fn).not.toHaveBeenCalled();
+});
+
+test('una pestaña oculta no conecta, no descarga y al volver hace una sola lectura', async () => {
+  document.visibilityState = 'hidden';
+  const fn = vi.fn();
+  watch(fn);
+  await vi.advanceTimersByTimeAsync(3600000);
+  expect(realtime.connect).not.toHaveBeenCalled();
+  expect(fn).not.toHaveBeenCalled();
+  document.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  expect(fn).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+test('al volver refresca una sola vez aunque el servicio de tiempo real siga caído', async () => {
+  realtime.connect.mockRejectedValue(new Error('offline'));
+  const fn = vi.fn(); watch(fn);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(fn).toHaveBeenCalledTimes(1);
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  document.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  expect(fn).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(fn).toHaveBeenCalledTimes(2);
+});
+
+test('suspende todos los canales y desconecta el socket al ocultar la pestaña', async () => {
+  const orders = vi.fn(), catalog = vi.fn();
+  watch(orders);
+  cleanup.push(watchCatalog(catalog));
+  await flush();
+  orders.mockClear(); catalog.mockClear();
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(realtime.unsubscribe).toHaveBeenCalledWith(clientChannel);
+  expect(realtime.unsubscribe).toHaveBeenCalledWith('lys:catalogo');
+  expect(realtime.disconnect).toHaveBeenCalledTimes(1);
+  receive(ORDER_EVENT, message('pedido-oculto'));
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(orders).not.toHaveBeenCalled();
+  document.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  expect(orders).toHaveBeenCalledExactlyOnceWith(null);
+  expect(catalog).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+test('limita las lecturas por consumidor en una ráfaga sin perder el último cambio', async () => {
+  const fn = vi.fn();
+  watch(fn, { minIntervalMs: 10000 });
+  await flush(); fn.mockClear();
+  for (let i = 0; i < 50; i++) {
+    receive(ORDER_EVENT, message(`pedido-${i}`));
+    await vi.advanceTimersByTimeAsync(100);
+  }
+  expect(fn).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(fn).toHaveBeenCalledTimes(1);
+  expect(fn.mock.calls[0][0]).toHaveLength(50);
+  expect(fn.mock.calls[0][0].at(-1).pedidoId).toBe('pedido-49');
+});
+
+test('miles de avisos distintos causan una sola resincronización, sin saltarse el límite', async () => {
+  const fn = vi.fn(); watch(fn, { minIntervalMs: 10000 });
+  await flush(); fn.mockClear();
+  for (let i = 0; i < 10000; i++) receive(ORDER_EVENT, message(`pedido-${i}`));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(fn).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(9900);
+  expect(fn).toHaveBeenCalledExactlyOnceWith(null);
 });

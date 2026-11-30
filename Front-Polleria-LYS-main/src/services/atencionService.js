@@ -1,5 +1,6 @@
 import { requireInsforge } from '../lib/insforge';
 import { getCurrentUser } from './authService';
+import { sharedRead } from '../utils/sharedRead';
 export const FLOW_PREVIEW = import.meta.env.VITE_FLUJO_ATENCIONES === 'true';
 export const LOCAL_FLOW = import.meta.env.DEV && import.meta.env.MODE === 'flujo-local';
 async function rpc(name,args={}) {
@@ -16,9 +17,22 @@ export const getFlow = (pagina=0) => {
   promise.catch(()=>{if(cached?.promise===promise)cached=null;});
   return promise;
 };
-let consultaMesas;
-export function getFlowMesas() {
+let consultaMesas, partialMesasAvailable = true;
+export function getFlowMesas(mesaIds) {
   const usuario = getCurrentUser()?.id;
+  if (mesaIds && partialMesasAvailable) {
+    const ids = [...new Set(mesaIds)].sort((a, b) => a - b);
+    return sharedRead(`mesas:${usuario}:${ids.join(',')}`, async () => {
+      try { return await rpc('flujo_mesas_parcial', { p_mesa_ids: ids }); }
+      catch (error) {
+        // Compatibility while the migration is being deployed. Never mask other errors.
+        if (!['PGRST202','42883'].includes(error.code)) throw error;
+        partialMesasAvailable = false;
+        return { ...await getFlowMesas(), fullSnapshot: true };
+      }
+    });
+  }
+  if (mesaIds) return getFlowMesas().then(data => ({ ...data, fullSnapshot: true }));
   if (consultaMesas && consultaMesas.usuario === usuario) return consultaMesas.promise;
   const promise = rpc('flujo_mesas').finally(() => {
     if (consultaMesas?.promise === promise) consultaMesas = null;

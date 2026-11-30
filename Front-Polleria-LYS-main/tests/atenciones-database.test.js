@@ -14,7 +14,10 @@ const act=async(rol,accion,id,data={})=>run(rol,accion,{pedido:id,version:(await
 const open=async(mesa=1,accion='abrir')=>(await run('mesera',accion,{mesa,items:[{id:1,qty:1}]})).pedido;
 const ready=async id=>{await act('cocina','comenzar',id);await act('cocina','listo',id);};
 const pay=async id=>act('caja','cobrar',id,{metodo:'efectivo',recibido:(await account(id)).total,anticipado:true});
-beforeAll(async()=>{db=await createLocalDatabase();},60000);
+beforeAll(async()=>{
+ db=await createLocalDatabase();
+ await db.exec("CREATE OR REPLACE FUNCTION public.hora_lima_reservas() RETURNS time LANGUAGE sql STABLE SET search_path = '' AS $$ SELECT TIME '17:00' $$");
+},60000);
 afterAll(async()=>{await db?.close();});
 
 test('el cobro anticipado no entrega platos, liberar exige entrega y cierre explícito',async()=>{
