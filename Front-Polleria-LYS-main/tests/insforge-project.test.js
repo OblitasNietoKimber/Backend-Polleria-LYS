@@ -7,7 +7,7 @@ test('acepta la URL del proyecto FIX-DB-LYS-NOV con su clave pública', () => {
 })
 
 test('rechaza la configuración anterior y otras URLs', () => {
-  for (const url of ['https://mpy5z5dn.us-east.insforge.app', 'https://b9zz47j5.us-east.insforge.app', 'https://otro.us-east.insforge.app', 'no-es-url', `${INSFORGE_PROJECT.baseUrl}/api`]) {
+  for (const url of ['https://8bwzqx2s.us-east.insforge.app', 'https://mpy5z5dn.us-east.insforge.app', 'https://b9zz47j5.us-east.insforge.app', 'https://otro.us-east.insforge.app', 'no-es-url', `${INSFORGE_PROJECT.baseUrl}/api`]) {
     expect(getConfigurationError(url, 'public-key')).toContain(INSFORGE_PROJECT.name)
   }
 })
