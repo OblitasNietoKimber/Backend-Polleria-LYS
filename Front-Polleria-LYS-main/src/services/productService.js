@@ -1,7 +1,9 @@
 import { insforge, configurationError } from '../lib/insforge'
+import { sharedRead } from '../utils/sharedRead'
 
 const PRODUCT_COLUMNS = 'id,categoria_id,nombre,descripcion,imagen,precio,disponible'
 const CATALOG_COLUMNS = `${PRODUCT_COLUMNS},stock,inventario_id,inventario_nombre,inventario_disponible,inventario_escala,inventario_consumo`
+const STOCK_COLUMNS = 'id,stock,inventario_id,inventario_disponible,inventario_escala,inventario_consumo'
 
 function productFromRow(row) {
   return {
@@ -24,7 +26,11 @@ function unwrap({ data, error }) {
 }
 
 // Cada petición tiene un límite; el bucle conserva todas las categorías persistidas.
-export async function getCategories() {
+export function getCategories() {
+  return sharedRead('catalog:categories', readCategories)
+}
+
+async function readCategories() {
   const categories = []
   for (let from = 0; ; from += 100) {
     const rows = unwrap(await database().from('categorias')
@@ -36,7 +42,11 @@ export async function getCategories() {
   }
 }
 
-export async function getProducts({ search = '', category = 'todos', inventoryIds, productIds } = {}) {
+export function getProducts(filters = {}) {
+  return sharedRead(`catalog:products:${JSON.stringify(filters)}`, () => readProducts(filters))
+}
+
+async function readProducts({ search = '', category = 'todos', inventoryIds, productIds } = {}) {
   const term = search.trim()
   const products = []
   for (let from = 0; ; from += 100) {
@@ -55,17 +65,40 @@ export async function updateCatalogProducts(previous, changes, filters = {}) {
   const inventoryIds = new Set()
   const productIds = new Set()
   for (const change of changes) {
-    if (change.recurso === 'stock' && change.inventarioId) inventoryIds.add(change.inventarioId)
-    else if (change.recurso === 'productos' && change.productoId) productIds.add(change.productoId)
+    if (change.recurso === 'stock' && change.inventarioId) inventoryIds.add(String(change.inventarioId))
+    else if (change.recurso === 'productos' && change.productoId) productIds.add(Number(change.productoId))
     else return getProducts(filters)
   }
+  const affected = previous.filter(product => inventoryIds.has(String(product.inventoryId)) && !productIds.has(product.id))
   const [stockRows, productRows] = await Promise.all([
-    inventoryIds.size ? getProducts({ ...filters, inventoryIds: [...inventoryIds] }) : [],
+    getProductStocks(affected.map(product => product.id)),
     productIds.size ? getProducts({ ...filters, productIds: [...productIds] }) : [],
   ])
-  const unchanged = previous.filter(product => !inventoryIds.has(product.inventoryId) && !productIds.has(product.id))
-  const products = new Map([...unchanged, ...stockRows, ...productRows].map(product => [product.id, product]))
+  const stocks = new Map(stockRows.map(row => [Number(row.id), row]))
+  const unchanged = previous.filter(product => !productIds.has(product.id)).flatMap(product => {
+    if (!inventoryIds.has(String(product.inventoryId))) return [product]
+    const stock = stocks.get(product.id)
+    return stock ? [{ ...product, stock: Number(stock.stock), inventoryId: stock.inventario_id,
+      inventoryAvailable: Number(stock.inventario_disponible), inventoryScale: Number(stock.inventario_escala),
+      inventoryConsumption: Number(stock.inventario_consumo) }] : []
+  })
+  const products = new Map([...unchanged, ...productRows].map(product => [product.id, product]))
   return [...products.values()].sort((a, b) => a.id - b.id)
+}
+
+function getProductStocks(ids) {
+  if (!ids.length) return Promise.resolve([])
+  const unique = [...new Set(ids)].sort((a, b) => a - b)
+  return sharedRead(`catalog:stocks:${unique.join(',')}`, () => readProductStocks(unique))
+}
+
+async function readProductStocks(ids) {
+  const rows = []
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    rows.push(...(unwrap(await database().from('productos_catalogo').select(STOCK_COLUMNS)
+      .in('id', ids.slice(offset, offset + 100))) || []))
+  }
+  return rows
 }
 
 function productId(value) {
@@ -76,8 +109,14 @@ function productId(value) {
   return id
 }
 
-export async function getProduct(value) {
-  const id = productId(value)
+export function getProduct(value) {
+  return Promise.resolve().then(() => {
+    const id = productId(value)
+    return sharedRead(`catalog:product:${id}`, () => readProduct(id))
+  })
+}
+
+async function readProduct(id) {
   const row = unwrap(await database().from('productos_catalogo').select(CATALOG_COLUMNS)
     .eq('id', id).maybeSingle())
   return row ? productFromRow(row) : null

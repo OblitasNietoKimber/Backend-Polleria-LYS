@@ -37,6 +37,20 @@ async function mockCatalog(page, options = {}) {
   return calls
 }
 
+test('el catálogo no hace sondeo durante una hora y expone un contador local sin parámetros', async ({ page }) => {
+  const calls = await mockCatalog(page)
+  await page.goto('/catalogo')
+  await expect(page.getByText('Plato del servidor', { exact: true }).first()).toBeVisible()
+  await page.clock.install()
+  const before = calls.filter(url => url.pathname.includes('/database/')).length
+  await page.clock.fastForward(3600000)
+  expect(calls.filter(url => url.pathname.includes('/database/'))).toHaveLength(before)
+  const usage = await page.evaluate(() => window.lysBackendUsage.snapshot())
+  expect(usage['GET /api/database/records/productos_catalogo'].requests).toBeGreaterThan(0)
+  expect(usage['GET /api/database/records/productos_catalogo'].decodedBytes).toBeGreaterThan(0)
+  expect(Object.keys(usage).every(key => !key.includes('?'))).toBe(true)
+})
+
 test('muestra categorías nuevas recibidas del servidor', async ({ page }) => {
   const calls = await mockCatalog(page)
   await page.goto('/catalogo')

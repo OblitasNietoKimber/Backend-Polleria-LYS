@@ -7,6 +7,7 @@ import { MESA_EVENT, ORDER_EVENT } from '../services/orderUpdates';
 const eventosMesas = [ORDER_EVENT, MESA_EVENT];
 const afectaSalon = cambio => cambio.event === MESA_EVENT || !cambio.tipo || cambio.tipo === 'salon';
 const loadMesas = async () => {
+  if (FLOW_PREVIEW) return mesaService.fetchMesas({ strict: true, includeActivities: true });
   const [mesas, actividades] = await Promise.all([
     mesaService.fetchMesas({ strict: true }),
     mesaService.fetchActividades(),
@@ -14,10 +15,25 @@ const loadMesas = async () => {
   return { mesas, actividades };
 };
 
+const updateMesas = async (previous, changes) => {
+  if (!FLOW_PREVIEW) return loadMesas();
+  const ids = new Set();
+  for (const change of changes) {
+    const mesa = change.mesaId || previous.mesas.find(m => m.pedidoId === change.pedidoId ||
+      m.cuentas?.some(cuenta => cuenta.id === change.pedidoId))?.id;
+    // Unknown/new orders require discovery; known ones only refresh their table.
+    if (!mesa) return loadMesas();
+    ids.add(Number(mesa));
+  }
+  return mesaService.fetchMesas({ strict: true, includeActivities: true, mesaIds: [...ids] });
+};
+
 export default function useMesas(zona = 'salon_principal') {
   const { data, loading, error, retry: recargar } = useOrderResource(loadMesas, {
     events: eventosMesas,
     filter: afectaSalon,
+    minIntervalMs: 2000,
+    update: updateMesas,
   });
   const listaCompleta = useMemo(() => data?.mesas || [], [data]);
   const actividades = useMemo(() => data?.actividades || mesaService.getActividades(), [data]);

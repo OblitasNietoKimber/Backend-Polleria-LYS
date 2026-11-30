@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { watchCatalog } from '../services/orderUpdates'
+import { mergeResourceUpdates } from '../utils/resourceUpdates'
 
 const categoryChanged = change => change.recurso === 'categorias'
 const productChanged = change => change.recurso !== 'categorias'
@@ -11,11 +12,12 @@ export function useCatalogResource(load, key, delay = 0, { category = false, upd
   useEffect(() => {
     let active = true, running = false, pending, data
     const refresh = async (changes = null) => {
+      if (!active || document.visibilityState === 'hidden') return
       if (changes) {
         changes = changes.filter(category ? categoryChanged : productChanged)
         if (!changes.length) return
       }
-      pending = changes === null || pending === null ? null : [...(pending || []), ...changes]
+      pending = mergeResourceUpdates(pending, changes)
       if (running) return
       running = true
       do {
@@ -27,7 +29,7 @@ export function useCatalogResource(load, key, delay = 0, { category = false, upd
         } catch (error) {
           if (active && data === undefined) setState({ key: requestKey, data: null, error: error.message })
         }
-      } while (active && pending !== undefined)
+      } while (active && pending !== undefined && document.visibilityState !== 'hidden')
       running = false
     }
     let stop

@@ -1,5 +1,6 @@
 import { requireInsforge } from '../lib/insforge';
 import { getCurrentUser } from './authService';
+import { mergeResourceUpdates } from '../utils/resourceUpdates';
 
 export const ORDER_EVENT = 'lys:pedido-actualizado';
 export const MESA_EVENT = 'lys:mesa-actualizada';
@@ -19,14 +20,20 @@ export function liveUpdatesUnavailable() {
   return [...channels.values()].some(entry => entry.unavailable);
 }
 
-function watchChannel(channel, events, refresh) {
+function watchChannel(channel, events, refresh, minIntervalMs = 1000) {
   let active = true;
   const initial = () => { if (active) refresh(null); };
   let realtime;
   try { if (channel) realtime = requireInsforge().realtime; } catch { /* The initial read reports configuration errors. */ }
   if (!realtime) {
-    queueMicrotask(initial);
-    return () => { active = false; };
+    const visible = () => {
+      if (document.visibilityState === 'hidden') return;
+      document.removeEventListener('visibilitychange', visible);
+      initial();
+    };
+    document.addEventListener('visibilitychange', visible);
+    queueMicrotask(visible);
+    return () => { active = false; document.removeEventListener('visibilitychange', visible); };
   }
 
   let entry = channels.get(channel);
@@ -34,8 +41,8 @@ function watchChannel(channel, events, refresh) {
     const listeners = new Set();
     const handlers = new Map();
     const pending = new Map();
-    let timer, subscription, connectionGeneration = 0;
-    let ready = false, readyBefore = false, recovery = false, attempted = false, suspended = false;
+    let timer, subscription, connectionGeneration = 0, overflow = false;
+    let ready = false, readyBefore = false, recovery = false, attempted = false, suspended = false, resumeRead = false;
     entry = { listeners, unavailable: false };
     channels.set(channel, entry);
 
@@ -50,17 +57,21 @@ function watchChannel(channel, events, refresh) {
       if (document.visibilityState === 'hidden') return;
       const updates = [...pending.values()];
       pending.clear();
-      if (updates.length) listeners.forEach(listener => listener(updates));
+      if (overflow) {
+        overflow = false;
+        listeners.forEach(listener => listener(null, false));
+      } else if (updates.length) listeners.forEach(listener => listener(updates));
     }
     function resync() {
       if (document.visibilityState === 'hidden') { pending.clear(); suspended = true; return; }
       clearTimeout(timer);
       timer = undefined;
       pending.clear();
+      overflow = false;
       listeners.forEach(listener => listener(null));
     }
     function subscribe() {
-      if (subscription || ready || channels.get(channel) !== entry) return;
+      if (document.visibilityState === 'hidden' || subscription || ready || channels.get(channel) !== entry) return;
       const generation = connectionGeneration;
       const task = (async () => {
         try {
@@ -74,10 +85,12 @@ function watchChannel(channel, events, refresh) {
           if (recovery || !readyBefore) resync();
           readyBefore = true;
           recovery = false;
+          resumeRead = false;
         } catch {
           if (generation === connectionGeneration && channels.get(channel) === entry) {
             recovery = true;
             setUnavailable(true);
+            if (resumeRead) { resumeRead = false; resync(); }
           }
         }
       })();
@@ -90,10 +103,26 @@ function watchChannel(channel, events, refresh) {
       subscription = undefined;
       ready = false;
       recovery = true;
-      setUnavailable(true);
+      if (document.visibilityState !== 'hidden') setUnavailable(true);
     }
     function resume() {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden') {
+        connectionGeneration += 1;
+        subscription = undefined;
+        ready = false;
+        recovery = true;
+        suspended = true;
+        pending.clear();
+        overflow = false;
+        clearTimeout(timer);
+        timer = undefined;
+        realtime.unsubscribe(channel);
+        // Disconnect also cancels Socket.IO reconnection attempts while hidden.
+        if ([...channels.values()].every(item => !item.isReady())) realtime.disconnect();
+        return;
+      }
+      // Re-read once after reconnecting: events were deliberately not received.
+      if (!ready) { suspended = false; resumeRead = true; subscribe(); return; }
       if (suspended) { suspended = false; resync(); }
       else flush();
       if (!ready) subscribe();
@@ -103,10 +132,10 @@ function watchChannel(channel, events, refresh) {
       if (handlers.has(event)) return;
       const handler = payload => {
         if (payload?.meta?.channel !== channel || payload.meta.senderType !== 'system') return;
-        const { pedidoId, recurso, tipo, inventarioId, productoId } = payload;
+        const { pedidoId, recurso, tipo, inventarioId, productoId, mesaId } = payload;
         if (suspended) return;
-        pending.set(JSON.stringify([event, pedidoId, recurso, inventarioId, productoId]), { event, pedidoId, recurso, tipo, inventarioId, productoId });
-        if (pending.size > 100) { resync(); return; }
+        if (!overflow) pending.set(JSON.stringify([event, pedidoId, recurso, inventarioId, productoId, mesaId]), { event, pedidoId, recurso, tipo, inventarioId, productoId, ...(mesaId ? { mesaId } : {}) });
+        if (pending.size > 100) { pending.clear(); overflow = true; }
         if (document.visibilityState !== 'hidden' && timer === undefined) timer = setTimeout(flush, 100);
       };
       handlers.set(event, handler);
@@ -134,11 +163,28 @@ function watchChannel(channel, events, refresh) {
   const topics = new Set(events);
   topics.forEach(entry.addEvent);
   let initialized = false;
-  const notify = updates => {
+  let nextRead = 0, notifyTimer, queued;
+  const deliver = () => {
+    clearTimeout(notifyTimer);
+    notifyTimer = undefined;
+    if (!active || document.visibilityState === 'hidden') return;
+    const updates = queued;
+    queued = undefined;
+    nextRead = Date.now() + minIntervalMs;
+    initialized = true;
+    refresh(updates);
+  };
+  const notify = (updates, immediate = true) => {
     const relevant = updates?.filter(update => topics.has(update.event));
     if (!active || (updates !== null && !relevant.length)) return;
-    refresh(initialized ? relevant ?? null : null);
-    initialized = true;
+    if (document.visibilityState === 'hidden') return;
+    if (!initialized || (updates === null && immediate)) {
+      queued = null;
+      deliver();
+      return;
+    }
+    queued = mergeResourceUpdates(queued, relevant ?? null);
+    if (notifyTimer === undefined) notifyTimer = setTimeout(deliver, Math.max(0, nextRead - Date.now()));
   };
   entry.listeners.add(notify);
   const initialRead = setTimeout(() => { if (!initialized) notify(null); }, entry.isReady() ? 0 : 250);
@@ -146,6 +192,7 @@ function watchChannel(channel, events, refresh) {
   return () => {
     active = false;
     clearTimeout(initialRead);
+    clearTimeout(notifyTimer);
     entry.listeners.delete(notify);
     if (!entry.listeners.size) {
       channels.delete(channel);
@@ -154,10 +201,10 @@ function watchChannel(channel, events, refresh) {
   };
 }
 
-export function watchOrders(refresh, { events = [ORDER_EVENT] } = {}) {
+export function watchOrders(refresh, { events = [ORDER_EVENT], minIntervalMs = 1000 } = {}) {
   const user = getCurrentUser();
   const channel = !user ? null : user.rol === 'cliente' ? `lys:client:${user.id}` : 'lys:staff';
-  return watchChannel(channel, events, refresh);
+  return watchChannel(channel, events, refresh, minIntervalMs);
 }
 
 export function watchCatalog(refresh) {

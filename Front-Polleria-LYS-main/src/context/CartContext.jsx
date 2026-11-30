@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { DELIVERY_COST } from '../data/products'
 import { stockLimit } from '../utils/stock'
-import { getCartProducts } from '../services/productService'
+import { getCartProducts, updateCatalogProducts } from '../services/productService'
+import { mergeResourceUpdates } from '../utils/resourceUpdates'
 import { watchCatalog } from '../services/orderUpdates'
 import orderService from '../services/orderService'
 import { getCurrentUser } from '../services/authService'
@@ -92,21 +93,24 @@ export function CartProvider({ children }) {
   useEffect(() => {
     if (!cartIds) return
     const ids = cartIds.split(',')
-    let active = true, running = false, pending = false, rows = []
-    async function refresh(changes) {
+    let active = true, running = false, pending, rows = [], loaded = false
+    async function refresh(changes = null) {
+      if (!active || document.visibilityState === 'hidden') return
       if (changes && changes.every(change =>
         change.recurso === 'categorias' ||
         (change.recurso === 'productos' && change.productoId && !ids.includes(String(change.productoId))) ||
         (change.recurso === 'stock' && change.inventarioId && rows.length === ids.length &&
-          rows.every(product => product.inventoryId !== change.inventarioId)),
+          rows.every(product => String(product.inventoryId) !== String(change.inventarioId))),
       )) return
-      pending = true
+      pending = mergeResourceUpdates(pending, changes)
       if (running) return
       running = true
       do {
-        pending = false
+        const updates = pending
+        pending = undefined
         try {
-          rows = await getCartProducts(ids)
+          rows = updates && loaded ? await updateCatalogProducts(rows, updates, { productIds: ids }) : await getCartProducts(ids)
+          loaded = true
           if (active) {
             setProducts(Object.fromEntries(rows.map(product => [product.id, product])))
             setCatalogState({ ids: cartIds, error: rows.length < ids.length ? 'Un producto del carrito ya no está en el catálogo.' : '' })
@@ -114,7 +118,7 @@ export function CartProvider({ children }) {
         } catch (error) {
           if (active) setCatalogState({ ids: cartIds, error: error.message })
         }
-      } while (active && pending)
+      } while (active && pending !== undefined && document.visibilityState !== 'hidden')
       running = false
     }
     const stop = watchCatalog(refresh)

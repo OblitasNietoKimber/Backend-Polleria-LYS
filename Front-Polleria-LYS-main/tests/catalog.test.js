@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 const fake = vi.hoisted(() => ({ from: vi.fn(), currentUser: vi.fn() }))
 vi.mock('../src/lib/insforge', () => ({ insforge: { database: { from: fake.from }, auth: { getCurrentUser: fake.currentUser } }, configurationError: '' }))
-import { getCategories, getProducts, getProduct, createProduct, updateProduct, deleteProduct, toggleProductAvailability } from '../src/services/productService'
+import { getCategories, getProducts, getProduct, createProduct, updateProduct, deleteProduct, toggleProductAvailability, updateCatalogProducts } from '../src/services/productService'
 
 let requests
 let responses
@@ -16,6 +16,7 @@ beforeEach(() => {
       select: columns => { request.columns = columns; return query },
       order: column => { request.order = column; return query },
       eq: (column, value) => { request.eq = [column, value]; return query },
+      in: (column, values) => { request.in = [column, values]; return query },
       ilike: (column, value) => { request.ilike = [column, value]; return query },
       maybeSingle: () => Promise.resolve(responses.shift()),
       single: () => Promise.resolve(responses.shift()),
@@ -51,6 +52,36 @@ test('consulta todos los campos y conserva precio, imagen nula y disponibilidad 
   expect(await getProducts()).toMatchObject([{ id: 18, category: 'nueva', name: 'Nuevo plato', desc: 'Persistido', image: null, price: 19.5, available: false, stock: 0 }])
   expect(requests[0].columns).toContain('stock,inventario_id')
   expect(requests[0]).toMatchObject({ table: 'productos_catalogo', order: 'id', range: [0, 99] })
+})
+
+test('un cambio de stock solo descarga cantidades de los productos ya visibles y conserva su contenido', async () => {
+  const previous = [{ id: 1, inventoryId: 7, stock: 9, inventoryAvailable: 9, name: 'Pollo',
+    desc: 'Descripción extensa', image: 'https://cdn.test/pollo.jpg', price: 40 },
+  { id: 2, inventoryId: 8, stock: 5, name: 'Otro' }]
+  responses.push({ data: [{ id: 1, stock: 8, inventario_id: 7, inventario_disponible: 8,
+    inventario_escala: 1, inventario_consumo: 1 }] })
+  const products = await updateCatalogProducts(previous, [{ recurso: 'stock', inventarioId: '7' }])
+  expect(products[0]).toMatchObject({ ...previous[0], stock: 8, inventoryAvailable: 8 })
+  expect(products[1]).toBe(previous[1])
+  expect(requests).toHaveLength(1)
+  expect(requests[0].in).toEqual(['id', [1]])
+  for (const field of ['descripcion','imagen','nombre','precio']) expect(requests[0].columns.split(',')).not.toContain(field)
+})
+
+test('un cambio de inventario ajeno no hace ninguna petición', async () => {
+  const products = [{ id: 1, inventoryId: 1 }]
+  expect(await updateCatalogProducts(products, [{ recurso: 'stock', inventarioId: '999' }])).toEqual(products)
+  expect(requests).toHaveLength(0)
+})
+
+test('dos listas que piden el mismo stock simultáneamente comparten la descarga', async () => {
+  const products = [{ id: 1, inventoryId: 1, name: 'Pollo' }]
+  responses.push({ data: [{ id: 1, stock: 2, inventario_id: 1, inventario_disponible: 2, inventario_escala: 1, inventario_consumo: 1 }] })
+  const change = [{ recurso: 'stock', inventarioId: '1' }]
+  const [a,b] = await Promise.all([updateCatalogProducts(products, change), updateCatalogProducts(products, change)])
+  expect(requests).toHaveLength(1)
+  expect(a).toEqual(b)
+  expect(a[0].stock).toBe(2)
 })
 
 test('recorre lotes de productos sin limitar el catálogo a los primeros cien', async () => {

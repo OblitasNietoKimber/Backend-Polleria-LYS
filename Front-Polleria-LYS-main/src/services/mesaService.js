@@ -11,6 +11,10 @@ const ACTIVIDADES_KEY = 'lys_actividades';
 
 let cacheMesas = null;
 
+const mapFlowActivities = rows => (rows || []).map(a => ({ id:a.id, mesaNumero:a.mesa_numero,
+  tipo:a.tipo, tipoColor:a.tipo_color, titulo:a.titulo, descripcion:a.descripcion,
+  ordenCodigo:a.orden_codigo, createdAt:a.creado_en }));
+
 function dispatchLocalEvent(eventName) {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     try {
@@ -86,11 +90,11 @@ function mapMesaFromDb(row) {
 /**
  * Consulta las mesas y sus pedidos activos directamente desde PostgreSQL (SCRUM-277).
  */
-export async function fetchMesas({ strict = false } = {}) {
+export async function fetchMesas({ strict = false, mesaIds, includeActivities = false } = {}) {
   try {
     if(FLOW_PREVIEW){
-      const data=await getFlowMesas();
-      cacheMesas=data.mesas.map(m=>{
+      const data=await getFlowMesas(mesaIds);
+      const updated=data.mesas.map(m=>{
         const atencion=data.atenciones.find(a=>a.mesa_id===m.id);
         const cuentas=atencion?data.cuentas.filter(p=>p.atencion_id===atencion.id):[];
         const principales = cuentas.filter(p => !p.cuenta_principal_id);
@@ -106,6 +110,10 @@ export async function fetchMesas({ strict = false } = {}) {
           cuentaEditableId:abierta?.comanda_editable && !abierta.cuenta_solicitada && !openIncident(abierta) ? abierta.id : null,
           versionCuenta:principal?.version_cuenta,puedeCerrar:Boolean(atencion)&&cuentas.every(p=>(p.estado==='cancelado'||p.estado_pago==='pagado'&&!pendingKitchen(p).length)&&!openIncident(p))};
       });
+      cacheMesas = mesaIds && !data.fullSnapshot
+        ? [...new Map([...(cacheMesas || []).filter(m => !mesaIds.includes(m.id)), ...updated].map(m => [m.id,m])).values()].sort((a,b) => a.id-b.id)
+        : updated;
+      if (includeActivities) return { mesas: cacheMesas, actividades: mapFlowActivities(data.actividades) };
       return cacheMesas;
     }
     const { db } = getDbClient();
@@ -419,7 +427,7 @@ export function getEstadisticasMesas(zona = 'salon_principal') {
 
 export async function fetchActividades() {
   try {
-    if(FLOW_PREVIEW)return ((await getFlowMesas()).actividades||[]).map(a=>({id:a.id,mesaNumero:a.mesa_numero,tipo:a.tipo,tipoColor:a.tipo_color,titulo:a.titulo,descripcion:a.descripcion,ordenCodigo:a.orden_codigo,createdAt:a.creado_en}));
+    if(FLOW_PREVIEW)return mapFlowActivities((await getFlowMesas()).actividades);
     const { db } = getDbClient();
     const res = await db.rpc('obtener_actividad_salon');
     const data = unwrap(res, 'No se pudo obtener la actividad desde PostgreSQL.');
